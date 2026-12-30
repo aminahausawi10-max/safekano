@@ -3,44 +3,168 @@ declare(strict_types=1);
 
 header('Content-Type: application/json; charset=utf-8');
 
-$dataDir = __DIR__ . '/data';
 $uploadsDir = __DIR__ . '/uploads';
-$membersFile = $dataDir . '/members.json';
-$messagesFile = $dataDir . '/messages.json';
-
-if (!is_dir($dataDir)) {
-    mkdir($dataDir, 0755, true);
-}
 if (!is_dir($uploadsDir)) {
     mkdir($uploadsDir, 0755, true);
 }
 
 /**
- * Read a JSON array file safely.
+ * Load environment variables from .env.local or .env if present.
  */
-function readJsonFile(string $path): array
+function loadEnvFile(string $path): void
 {
     if (!file_exists($path)) {
-        return [];
+        return;
     }
-    $raw = file_get_contents($path);
-    if ($raw === false || trim($raw) === '') {
-        return [];
+    $lines = file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+    if ($lines === false) {
+        return;
     }
-    $decoded = json_decode($raw, true);
-    return is_array($decoded) ? $decoded : [];
+    foreach ($lines as $line) {
+        $trimmed = trim($line);
+        if ($trimmed === '' || str_starts_with($trimmed, '#')) {
+            continue;
+        }
+        $pos = strpos($trimmed, '=');
+        if ($pos === false) {
+            continue;
+        }
+        $key = trim(substr($trimmed, 0, $pos));
+        $val = trim(substr($trimmed, $pos + 1));
+        if ((str_starts_with($val, '"') && str_ends_with($val, '"')) || (str_starts_with($val, "'") && str_ends_with($val, "'"))) {
+            $val = substr($val, 1, -1);
+        }
+        if ($key !== '' && getenv($key) === false) {
+            putenv("{$key}={$val}");
+            $_ENV[$key] = $val;
+        }
+    }
+}
+
+loadEnvFile(__DIR__ . '/.env.local');
+loadEnvFile(__DIR__ . '/.env');
+
+/**
+ * Execute a parameterized SQL query against Neon's HTTP SQL endpoint.
+ */
+function neonQuery(string $sql, array $params = []): array
+{
+    $databaseUrl = getenv('DATABASE_URL') ?: ($_ENV['DATABASE_URL'] ?? '');
+    if ($databaseUrl === '') {
+        throw new RuntimeException('DATABASE_URL is not configured.');
+    }
+
+    $host = parse_url($databaseUrl, PHP_URL_HOST);
+    if (!$host) {
+        throw new RuntimeException('Invalid DATABASE_URL host.');
+    }
+
+    $endpoint = "https://{$host}/sql";
+    $payload = json_encode([
+        'query' => $sql,
+        'params' => array_values($params),
+    ], JSON_UNESCAPED_UNICODE);
+
+    if ($payload === false) {
+        throw new RuntimeException('Failed to encode SQL payload.');
+    }
+
+    $headers = [
+        'Content-Type: application/json',
+        'Neon-Connection-String: ' . $databaseUrl,
+    ];
+
+    if (function_exists('curl_init')) {
+        $hasCaBundle = (string) ini_get('curl.cainfo') !== '' || (string) ini_get('openssl.cafile') !== '';
+        $ch = curl_init($endpoint);
+        curl_setopt_array($ch, [
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => $payload,
+            CURLOPT_HTTPHEADER => $headers,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT => 15,
+            CURLOPT_SSL_VERIFYPEER => $hasCaBundle,
+        ]);
+        $response = curl_exec($ch);
+        $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $curlErr = curl_error($ch);
+        curl_close($ch);
+
+        if ($response === false) {
+            throw new RuntimeException('Neon HTTP request failed: ' . $curlErr);
+        }
+    } else {
+        $context = stream_context_create([
+            'http' => [
+                'method' => 'POST',
+                'header' => implode("\r\n", $headers) . "\r\n",
+                'content' => $payload,
+                'timeout' => 15,
+                'ignore_errors' => true,
+            ],
+        ]);
+        $response = @file_get_contents($endpoint, false, $context);
+        $httpCode = 200;
+        if (isset($http_response_header[0]) && preg_match('/\s(\d{3})\s/', $http_response_header[0], $m)) {
+            $httpCode = (int) $m[1];
+        }
+        if ($response === false) {
+            throw new RuntimeException('Neon HTTP request failed.');
+        }
+    }
+
+    $decoded = json_decode($response, true);
+    if (!is_array($decoded)) {
+        throw new RuntimeException('Invalid JSON response from Neon.');
+    }
+    if ($httpCode >= 400) {
+        $msg = $decoded['message'] ?? $decoded['error'] ?? ('HTTP ' . $httpCode);
+        throw new RuntimeException('Neon SQL error: ' . $msg);
+    }
+
+    return $decoded;
 }
 
 /**
- * Write a JSON array file safely with locking.
+ * Ensure required tables exist in Neon Postgres.
  */
-function writeJsonFile(string $path, array $data): bool
+function ensureSchema(): void
 {
-    $json = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
-    if ($json === false) {
-        return false;
+    static $initialized = false;
+    if ($initialized) {
+        return;
     }
-    return file_put_contents($path, $json, LOCK_EX) !== false;
+
+    neonQuery("
+        CREATE TABLE IF NOT EXISTS members (
+            id SERIAL PRIMARY KEY,
+            membership_id VARCHAR(32) UNIQUE NOT NULL,
+            full_name TEXT NOT NULL,
+            dob VARCHAR(20) NOT NULL,
+            phone VARCHAR(40) NOT NULL,
+            address TEXT NOT NULL,
+            occupation TEXT NOT NULL,
+            photo_path TEXT NOT NULL,
+            date_issued VARCHAR(32) NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ
+        )
+    ");
+
+    neonQuery("
+        CREATE TABLE IF NOT EXISTS messages (
+            id SERIAL PRIMARY KEY,
+            message_uid VARCHAR(64) UNIQUE NOT NULL,
+            membership_id VARCHAR(32) NOT NULL,
+            full_name TEXT NOT NULL,
+            category TEXT NOT NULL,
+            message TEXT NOT NULL,
+            created_at_label VARCHAR(40) NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+    ");
+
+    $initialized = true;
 }
 
 /**
@@ -78,18 +202,24 @@ function savePhotoDataUrl(string $dataUrl, string $membershipId, string $uploads
 /**
  * Generate a unique Membership ID in format MMRG-KN-YYYY-XXXX.
  */
-function generateMembershipId(array $existingMembers): string
+function generateUniqueMembershipId(): string
 {
     $year = date('Y');
-    $existingIds = array_column($existingMembers, 'membershipId');
-    for ($i = 0; $i < 50; $i++) {
+    for ($i = 0; $i < 20; $i++) {
         $num = str_pad((string) random_int(1000, 9999), 4, '0', STR_PAD_LEFT);
         $candidate = "MMRG-KN-{$year}-{$num}";
-        if (!in_array($candidate, $existingIds, true)) {
+        $res = neonQuery('SELECT 1 FROM members WHERE membership_id = $1 LIMIT 1', [$candidate]);
+        if (empty($res['rows'])) {
             return $candidate;
         }
     }
     return "MMRG-KN-{$year}-" . substr((string) time(), -4);
+}
+
+try {
+    ensureSchema();
+} catch (Throwable $e) {
+    respond(['success' => false, 'error' => $e->getMessage()], 500);
 }
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
@@ -102,22 +232,25 @@ if ($method === 'GET') {
         if ($id === '') {
             respond(['success' => false, 'error' => 'Membership ID is required.'], 400);
         }
-        $members = readJsonFile($membersFile);
-        foreach ($members as $member) {
-            if (($member['membershipId'] ?? '') === $id) {
-                respond(['success' => true, 'member' => $member]);
-            }
+        $res = neonQuery(
+            'SELECT membership_id AS "membershipId", full_name AS "fullName", dob, phone, address, occupation, photo_path AS "photoPath", date_issued AS "dateIssued", created_at AS "createdAt" FROM members WHERE membership_id = $1 LIMIT 1',
+            [$id]
+        );
+        if (empty($res['rows'])) {
+            respond(['success' => false, 'error' => 'Member not found.'], 404);
         }
-        respond(['success' => false, 'error' => 'Member not found.'], 404);
+        respond(['success' => true, 'member' => $res['rows'][0]]);
     }
 
     if ($action === 'get_messages') {
-        $messages = readJsonFile($messagesFile);
-        $messages = array_reverse($messages);
+        $res = neonQuery(
+            'SELECT message_uid AS id, membership_id AS "membershipId", full_name AS "fullName", category, message, created_at_label AS "createdAt" FROM messages ORDER BY id DESC'
+        );
+        $messages = $res['rows'] ?? [];
         respond(['success' => true, 'messages' => $messages, 'totalCount' => count($messages)]);
     }
 
-    respond(['success' => true, 'status' => 'MMRG Supporters API is running.']);
+    respond(['success' => true, 'status' => 'MMRG Supporters API (Neon Postgres) is running.']);
 }
 
 if ($method === 'POST') {
@@ -141,9 +274,7 @@ if ($method === 'POST') {
             respond(['success' => false, 'error' => 'All required fields including passport photo must be provided.'], 422);
         }
 
-        $members = readJsonFile($membersFile);
-        $membershipId = generateMembershipId($members);
-
+        $membershipId = generateUniqueMembershipId();
         $photoPath = $photo;
         if (str_starts_with($photo, 'data:image/')) {
             $savedPath = savePhotoDataUrl($photo, $membershipId, $uploadsDir);
@@ -151,6 +282,12 @@ if ($method === 'POST') {
                 $photoPath = $savedPath;
             }
         }
+
+        $dateIssued = date('d M Y');
+        neonQuery(
+            'INSERT INTO members (membership_id, full_name, dob, phone, address, occupation, photo_path, date_issued) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+            [$membershipId, $fullName, $dob, $phone, $address, $occupation, $photoPath, $dateIssued]
+        );
 
         $member = [
             'membershipId' => $membershipId,
@@ -160,14 +297,8 @@ if ($method === 'POST') {
             'address' => $address,
             'occupation' => $occupation,
             'photoPath' => $photoPath,
-            'dateIssued' => date('d M Y'),
-            'createdAt' => date('c'),
+            'dateIssued' => $dateIssued,
         ];
-
-        $members[] = $member;
-        if (!writeJsonFile($membersFile, $members)) {
-            respond(['success' => false, 'error' => 'Failed to save registration data.'], 500);
-        }
 
         respond(['success' => true, 'member' => $member], 201);
     }
@@ -185,37 +316,37 @@ if ($method === 'POST') {
             respond(['success' => false, 'error' => 'All required fields must be provided.'], 422);
         }
 
-        $members = readJsonFile($membersFile);
-        $updatedMember = null;
-
-        foreach ($members as &$member) {
-            if (($member['membershipId'] ?? '') === $membershipId) {
-                $member['fullName'] = $fullName;
-                $member['dob'] = $dob;
-                $member['phone'] = $phone;
-                $member['address'] = $address;
-                $member['occupation'] = $occupation;
-                $member['updatedAt'] = date('c');
-
-                if ($photo !== '' && str_starts_with($photo, 'data:image/')) {
-                    $savedPath = savePhotoDataUrl($photo, $membershipId, $uploadsDir);
-                    if ($savedPath !== null) {
-                        $member['photoPath'] = $savedPath;
-                    }
-                }
-                $updatedMember = $member;
-                break;
-            }
-        }
-        unset($member);
-
-        if ($updatedMember === null) {
+        $existing = neonQuery(
+            'SELECT photo_path AS "photoPath", date_issued AS "dateIssued" FROM members WHERE membership_id = $1 LIMIT 1',
+            [$membershipId]
+        );
+        if (empty($existing['rows'])) {
             respond(['success' => false, 'error' => 'Member not found.'], 404);
         }
 
-        if (!writeJsonFile($membersFile, $members)) {
-            respond(['success' => false, 'error' => 'Failed to update member data.'], 500);
+        $photoPath = $existing['rows'][0]['photoPath'];
+        if ($photo !== '' && str_starts_with($photo, 'data:image/')) {
+            $savedPath = savePhotoDataUrl($photo, $membershipId, $uploadsDir);
+            if ($savedPath !== null) {
+                $photoPath = $savedPath;
+            }
         }
+
+        neonQuery(
+            'UPDATE members SET full_name = $1, dob = $2, phone = $3, address = $4, occupation = $5, photo_path = $6, updated_at = NOW() WHERE membership_id = $7',
+            [$fullName, $dob, $phone, $address, $occupation, $photoPath, $membershipId]
+        );
+
+        $updatedMember = [
+            'membershipId' => $membershipId,
+            'fullName' => $fullName,
+            'dob' => $dob,
+            'phone' => $phone,
+            'address' => $address,
+            'occupation' => $occupation,
+            'photoPath' => $photoPath,
+            'dateIssued' => $existing['rows'][0]['dateIssued'],
+        ];
 
         respond(['success' => true, 'member' => $updatedMember]);
     }
@@ -230,22 +361,29 @@ if ($method === 'POST') {
             respond(['success' => false, 'error' => 'Membership ID, name, category, and message are required.'], 422);
         }
 
-        $messages = readJsonFile($messagesFile);
-        $item = [
-            'id' => uniqid('msg_', true),
-            'membershipId' => $membershipId,
-            'fullName' => $fullName,
-            'category' => $category,
-            'message' => $messageText,
-            'createdAt' => date('d M Y, H:i'),
-        ];
+        $uid = uniqid('msg_', true);
+        $createdAtLabel = date('d M Y, H:i');
 
-        $messages[] = $item;
-        if (!writeJsonFile($messagesFile, $messages)) {
-            respond(['success' => false, 'error' => 'Failed to save message.'], 500);
-        }
+        neonQuery(
+            'INSERT INTO messages (message_uid, membership_id, full_name, category, message, created_at_label) VALUES ($1, $2, $3, $4, $5, $6)',
+            [$uid, $membershipId, $fullName, $category, $messageText, $createdAtLabel]
+        );
 
-        respond(['success' => true, 'item' => $item, 'totalCount' => count($messages)], 201);
+        $countRes = neonQuery('SELECT COUNT(*)::int AS total FROM messages');
+        $totalCount = $countRes['rows'][0]['total'] ?? 1;
+
+        respond([
+            'success' => true,
+            'item' => [
+                'id' => $uid,
+                'membershipId' => $membershipId,
+                'fullName' => $fullName,
+                'category' => $category,
+                'message' => $messageText,
+                'createdAt' => $createdAtLabel,
+            ],
+            'totalCount' => $totalCount,
+        ], 201);
     }
 
     respond(['success' => false, 'error' => 'Unknown action.'], 400);
