@@ -49,7 +49,7 @@ loadEnvFile(__DIR__ . '/.env');
  */
 function neonQuery(string $sql, array $params = []): array
 {
-    $databaseUrl = getenv('DATABASE_URL') ?: ($_ENV['DATABASE_URL'] ?? '');
+    $databaseUrl = getenv('DATABASE_URL') ?: ($_ENV['DATABASE_URL'] ?? ($_SERVER['DATABASE_URL'] ?? ''));
     if ($databaseUrl === '') {
         throw new RuntimeException('DATABASE_URL is not configured.');
     }
