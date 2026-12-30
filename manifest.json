@@ -1,0 +1,19 @@
+{
+  "name": "MMRG Supporters Movement — Kano State",
+  "short_name": "MMRG Kano",
+  "description": "Official Civic Action Portal & Digital Membership ID for Muhyi Magaji Rimin Gado Supporters in Kano State.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0F2544",
+  "theme_color": "#0F2544",
+  "icons": [
+    {
+      "src": "/assets/icons/icon.svg",
+      "sizes": "192x192 512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

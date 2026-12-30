@@ -351,6 +351,26 @@ if ($method === 'POST') {
         respond(['success' => true, 'member' => $updatedMember]);
     }
 
+    if ($action === 'signin') {
+        $phone = trim((string) ($input['phone'] ?? ''));
+        $membershipId = trim((string) ($input['membershipId'] ?? ''));
+
+        if ($phone === '' || $membershipId === '') {
+            respond(['success' => false, 'error' => 'Phone number and Membership ID are required.'], 422);
+        }
+
+        $res = neonQuery(
+            'SELECT membership_id AS "membershipId", full_name AS "fullName", dob, phone, address, occupation, photo_path AS "photoPath", date_issued AS "dateIssued", created_at AS "createdAt" FROM members WHERE membership_id = $1 AND phone = $2 LIMIT 1',
+            [$membershipId, $phone]
+        );
+
+        if (empty($res['rows'])) {
+            respond(['success' => false, 'error' => 'Invalid Membership ID or Phone Number.'], 401);
+        }
+
+        respond(['success' => true, 'member' => $res['rows'][0]]);
+    }
+
     if ($action === 'submit_message') {
         $membershipId = trim((string) ($input['membershipId'] ?? ''));
         $fullName = trim((string) ($input['fullName'] ?? ''));

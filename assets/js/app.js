@@ -59,6 +59,147 @@
   const msgCountBadge = document.getElementById('msgCountBadge');
   const toastContainer = document.getElementById('toastContainer');
 
+  // PWA & Auth Gate Elements
+  const pwaInstallGate = document.getElementById('pwaInstallGate');
+  const pwaInstallBtn = document.getElementById('pwaInstallBtn');
+  const pwaIosInstructions = document.getElementById('pwaIosInstructions');
+  const pwaManualInstructions = document.getElementById('pwaManualInstructions');
+  const authGate = document.getElementById('authGate');
+  const authTabSignIn = document.getElementById('authTabSignIn');
+  const authTabRegister = document.getElementById('authTabRegister');
+  const signInForm = document.getElementById('signInForm');
+  const signInMembershipId = document.getElementById('signInMembershipId');
+  const signInPhone = document.getElementById('signInPhone');
+  const signInSubmitBtn = document.getElementById('signInSubmitBtn');
+  const authRegisterPrompt = document.getElementById('authRegisterPrompt');
+  const goToRegisterBtn = document.getElementById('goToRegisterBtn');
+
+  let deferredInstallPrompt = null;
+
+  function isAppInstalled() {
+    return (
+      window.matchMedia('(display-mode: standalone)').matches ||
+      window.navigator.standalone === true
+    );
+  }
+
+  function isIosDevice() {
+    return /iphone|ipad|ipod/i.test(window.navigator.userAgent);
+  }
+
+  function updateGateState() {
+    if (!isAppInstalled()) {
+      pwaInstallGate.classList.remove('hidden');
+      authGate.classList.add('hidden');
+      return;
+    }
+
+    pwaInstallGate.classList.add('hidden');
+    if (!currentMember) {
+      authGate.classList.remove('hidden');
+    } else {
+      authGate.classList.add('hidden');
+    }
+  }
+
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    });
+  }
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+  });
+
+  window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null;
+    showToast('App installed! Please register or sign in.');
+    updateGateState();
+  });
+
+  pwaInstallBtn.addEventListener('click', async () => {
+    if (deferredInstallPrompt) {
+      deferredInstallPrompt.prompt();
+      const { outcome } = await deferredInstallPrompt.userChoice;
+      deferredInstallPrompt = null;
+      if (outcome === 'accepted') {
+        pwaInstallGate.classList.add('hidden');
+        if (!currentMember) {
+          authGate.classList.remove('hidden');
+        }
+      }
+      return;
+    }
+
+    if (isIosDevice()) {
+      pwaIosInstructions.classList.remove('hidden');
+    } else {
+      pwaManualInstructions.classList.remove('hidden');
+    }
+  });
+
+  authTabSignIn.addEventListener('click', () => {
+    authTabSignIn.classList.add('bg-kano-900', 'text-white');
+    authTabSignIn.classList.remove('text-kano-900', 'hover:bg-sky-100');
+    authTabRegister.classList.remove('bg-kano-900', 'text-white');
+    authTabRegister.classList.add('text-kano-900', 'hover:bg-sky-100');
+    signInForm.classList.remove('hidden');
+    authRegisterPrompt.classList.add('hidden');
+  });
+
+  authTabRegister.addEventListener('click', () => {
+    authTabRegister.classList.add('bg-kano-900', 'text-white');
+    authTabRegister.classList.remove('text-kano-900', 'hover:bg-sky-100');
+    authTabSignIn.classList.remove('bg-kano-900', 'text-white');
+    authTabSignIn.classList.add('text-kano-900', 'hover:bg-sky-100');
+    signInForm.classList.add('hidden');
+    authRegisterPrompt.classList.remove('hidden');
+  });
+
+  goToRegisterBtn.addEventListener('click', () => {
+    authGate.classList.add('hidden');
+    document.getElementById('register').scrollIntoView({ behavior: 'smooth' });
+  });
+
+  signInForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    signInSubmitBtn.disabled = true;
+    signInSubmitBtn.textContent = 'Signing In...';
+
+    try {
+      const res = await fetch(API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'signin',
+          membershipId: signInMembershipId.value.trim(),
+          phone: signInPhone.value.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Sign in failed.');
+      }
+
+      const member = {
+        ...data.member,
+        photoData: data.member.photoPath,
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(member));
+      renderMemberState(member);
+      authGate.classList.add('hidden');
+      showToast(`Welcome back, ${member.fullName}!`);
+      document.getElementById('id-card').scrollIntoView({ behavior: 'smooth' });
+    } catch (err) {
+      showToast(err.message || 'Unable to sign in.', 'error');
+    } finally {
+      signInSubmitBtn.disabled = false;
+      signInSubmitBtn.textContent = 'Sign In to My Portal';
+    }
+  });
+
   function showToast(message, type = 'success') {
     const toast = document.createElement('div');
     const bgClass =
@@ -523,5 +664,6 @@
   } catch {
     localStorage.removeItem(STORAGE_KEY);
   }
+  updateGateState();
   loadMessages();
 })();
