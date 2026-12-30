@@ -3,9 +3,9 @@ declare(strict_types=1);
 
 header('Content-Type: application/json; charset=utf-8');
 
-$uploadsDir = __DIR__ . '/uploads';
+$uploadsDir = is_writable(__DIR__) ? (__DIR__ . '/uploads') : (sys_get_temp_dir() . '/uploads');
 if (!is_dir($uploadsDir)) {
-    mkdir($uploadsDir, 0755, true);
+    @mkdir($uploadsDir, 0755, true);
 }
 
 /**
