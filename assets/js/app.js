@@ -79,7 +79,8 @@
   function isAppInstalled() {
     return (
       window.matchMedia('(display-mode: standalone)').matches ||
-      window.navigator.standalone === true
+      window.navigator.standalone === true ||
+      localStorage.getItem('mmrg_pwa_installed') === '1'
     );
   }
 
@@ -115,8 +116,11 @@
 
   window.addEventListener('appinstalled', () => {
     deferredInstallPrompt = null;
-    showToast('App installed! Please register or sign in.');
-    updateGateState();
+    localStorage.setItem('mmrg_pwa_installed', '1');
+    pwaInstallGate.classList.add('hidden');
+    authGate.classList.add('hidden');
+    showToast('App installed! Complete your registration below.');
+    document.getElementById('register').scrollIntoView({ behavior: 'smooth' });
   });
 
   pwaInstallBtn.addEventListener('click', async () => {
@@ -125,10 +129,10 @@
       const { outcome } = await deferredInstallPrompt.userChoice;
       deferredInstallPrompt = null;
       if (outcome === 'accepted') {
+        localStorage.setItem('mmrg_pwa_installed', '1');
         pwaInstallGate.classList.add('hidden');
-        if (!currentMember) {
-          authGate.classList.remove('hidden');
-        }
+        authGate.classList.add('hidden');
+        document.getElementById('register').scrollIntoView({ behavior: 'smooth' });
       }
       return;
     }
