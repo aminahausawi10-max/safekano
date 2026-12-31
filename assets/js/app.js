@@ -144,6 +144,15 @@
     }
   });
 
+  document.querySelectorAll('.pwa-continue-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      localStorage.setItem('mmrg_pwa_installed', '1');
+      pwaInstallGate.classList.add('hidden');
+      authGate.classList.add('hidden');
+      document.getElementById('register').scrollIntoView({ behavior: 'smooth' });
+    });
+  });
+
   authTabSignIn.addEventListener('click', () => {
     authTabSignIn.classList.add('bg-kano-900', 'text-white');
     authTabSignIn.classList.remove('text-kano-900', 'hover:bg-sky-100');
